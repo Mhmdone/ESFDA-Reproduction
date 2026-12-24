@@ -1,10 +1,13 @@
 import math
+from os.path import join
 
 from torch.utils import data
 import numpy as np
 from PIL import Image, ImageFilter
-from batchgenerators.utilities.file_and_folder_operations import *
+
 EPS = 1e-7
+
+
 def center_coordinates(binary_segmentation):
     binary_segmentation = np.asarray(binary_segmentation, dtype=np.bool_)
 
@@ -16,56 +19,33 @@ def center_coordinates(binary_segmentation):
 
     return x, y
 
+
+def compactness_weight(region):
+    """Eqs. 11-13 using the original RIGA boundary and center conventions."""
+    area = np.count_nonzero(region)
+    if area == 0:
+        return 0.0
+    binary = Image.fromarray(region.astype(np.uint8) * 255)
+    edge = np.asarray(binary.filter(ImageFilter.FIND_EDGES))
+    rows, cols = np.where(edge == 255)
+    perimeter = len(rows)
+    if perimeter < 2:
+        return 0.0
+    row, col = center_coordinates(region)
+    distances = np.hypot(rows - row, cols - col)
+    # The printed Eq. 12 omits the square. Follow the released loader.
+    edge_prior = distances.std() / math.sqrt(perimeter)
+    if edge_prior <= EPS:
+        return 0.0
+    spatial_prior = 4 * math.pi * area / perimeter**2
+    return spatial_prior / (edge_prior + EPS)
+
+
 def calculateCompact(image):
-    #image = Image.open(image).convert('L')
-    image = np.asarray(image, np.float32)
-    image_od = np.zeros(image.shape, dtype=np.float32)
-    image_oc = np.zeros(image.shape, dtype=np.float32)
+    labels = np.asarray(image)
+    return [compactness_weight((labels == 255) | (labels == 128)),
+            compactness_weight(labels == 128)]
 
-    image_od[image == 255] = 255
-    image_od[image == 128] = 255
-    image_oc[image == 128] = 255
-
-    image_od = Image.fromarray(np.uint8(image_od))
-    image_oc = Image.fromarray(np.uint8(image_oc))
-    edge_od = image_od.filter(ImageFilter.FIND_EDGES)
-    edge_oc = image_oc.filter(ImageFilter.FIND_EDGES)
-
-    edge_od = np.asarray(edge_od, np.float32)
-    edge_oc = np.asarray(edge_oc, np.float32)
-
-    image_od = np.asarray(image_od, np.float32)
-    image_oc = np.asarray(image_oc, np.float32)
-
-    image_od = image_od / 255
-    image_oc = image_oc / 255
-
-    edge_od = edge_od / 255
-    edge_oc = edge_oc / 255
-
-    center_od_x, center_od_y = center_coordinates(image_od > 0)
-    center_oc_x, center_oc_y = center_coordinates(image_oc > 0)
-
-    edge_od_arg_x, edge_od_arg_y= np.where(edge_od == 1)
-    edge_oc_arg_x, edge_oc_arg_y = np.where(edge_oc == 1)
-
-    d_j_od = pow(pow(edge_od_arg_x - center_od_x, 2) + pow(edge_od_arg_y - center_od_y, 2), 0.5)
-    d_mean_od = np.mean(d_j_od)
-    v_od = pow(np.mean(pow(d_j_od - d_mean_od, 2))/(d_j_od.shape[0]+EPS), 0.5)
-    d_j_oc = pow(pow(edge_oc_arg_x - center_oc_x, 2) + pow(edge_oc_arg_y - center_oc_y, 2), 0.5)
-    d_mean_oc = np.mean(d_j_oc)
-    v_oc = pow(np.mean(pow(d_j_oc - d_mean_oc, 2)) / (d_j_oc.shape[0] + EPS), 0.5)
-
-    p_od = np.sum(edge_od)
-    p_oc = np.sum(edge_oc)
-
-    a_od = np.sum(image_od)
-    a_oc = np.sum(image_oc)
-
-    c_od = (4*math.pi*a_od)/pow(p_od, 2)
-    c_oc = (4*math.pi*a_oc)/pow(p_oc, 2)
-
-    return [np.nan_to_num(c_od/(v_od+EPS)), np.nan_to_num(c_oc/(v_oc+EPS))]
 
 class RIGA_labeled_set(data.Dataset):
     def __init__(self, root, img_list, label_list, target_size=(512, 512), img_normalize=True):
@@ -91,7 +71,7 @@ class RIGA_labeled_set(data.Dataset):
         img_npy = np.array(img).transpose(2, 0, 1).astype(np.float32)
         if self.img_normalize:
             for i in range(img_npy.shape[0]):
-                img_npy[i] = (img_npy[i] - img_npy[i].mean()) / img_npy[i].std()
+                img_npy[i] = (img_npy[i] - img_npy[i].mean()) / max(img_npy[i].std(), EPS)
         label_npy = np.array(label)
         mask = np.zeros_like(label_npy)
         mask[label_npy > 0] = 1
@@ -118,5 +98,5 @@ class RIGA_unlabeled_set(data.Dataset):
         img_npy = np.array(img).transpose(2, 0, 1).astype(np.float32)
         if self.img_normalize:
             for i in range(img_npy.shape[0]):
-                img_npy[i] = (img_npy[i] - img_npy[i].mean()) / img_npy[i].std()
+                img_npy[i] = (img_npy[i] - img_npy[i].mean()) / max(img_npy[i].std(), EPS)
         return img_npy, None, img_file

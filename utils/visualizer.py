@@ -1,4 +1,3 @@
-from tensorboardX import SummaryWriter
 import numpy as np
 import torch
 import os
@@ -8,6 +7,7 @@ import cv2
 
 class Visualizer():
     def __init__(self, opt):
+        from tensorboardX import SummaryWriter
         self.opt = opt
 
         # tf summary writer
